@@ -19,7 +19,7 @@ class QLearner:
             with open(json_file, "r") as file:
                 state_actions = json.load(file)
         for state, actions in state_actions:
-            self._q_vals[state] = {"null": -1000.}
+            self._q_vals[state] = {"null": np.random.rand()}
             for action in actions:
                 self._q_vals[state][tuple(action)] = np.random.rand()
 

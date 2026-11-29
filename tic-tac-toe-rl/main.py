@@ -19,8 +19,8 @@ Q_ALPHA = 0.1
 Q_GAMMA = 0.99
 Q_EPSILON = 0.1
 
-EPISODES = 1000
-MAX_STEPS_PER_EPISODE = 100
+EPISODES = 50000
+MAX_STEPS_PER_EPISODE = 10
 
 
 def main():
@@ -64,21 +64,19 @@ def main():
             if (current_player == "O") ^ HUMAN_FIRST:
                 # human's turn
                 print(board.state.replace("/", "\n"))
-                move = None
-                while move is None:
+                while True:
                     move_str = input("Enter your move. ").strip()
                     try:
                         move = tuple(int(i) for i in move_str.replace(" ", "").split(","))
                         if len(move) != 2:
                             print(f"Could not understand move {move_str}. Enter two comma separated integers between 0 and {board.size - 1}.")
-                            move = None
+                        board.play(current_player, move)
                     except MoveError as e:
                         print(e)
-                        move = None
                     except ValueError:
                         print(f"Could not understand move {move_str}. Enter two comma separated integers between 0 and {board.size - 1}.")
-                        move = None
-                board.play(current_player, move)
+                    else:
+                        break
             else:
                 # robot's turn
                 board.play(current_player, learner.determine_action())
