@@ -36,7 +36,7 @@ def prompt(cfg) -> tuple[str, str]:
 You read an overhead photo of a table with lettered cube blocks.
 The table has three rows of {n} square cells each:
   "top"    - the upper row in the image (storage)
-  "word"   - the middle row, pale yellow cells
+  "word"   - the middle row (the word is built here)
   "bottom" - the lower row in the image (storage)
 Columns are numbered 0 to {n - 1} from left to right in the image.
 Each cell holds at most one block. Many cells are empty.

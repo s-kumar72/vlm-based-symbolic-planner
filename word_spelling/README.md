@@ -43,6 +43,33 @@ Console:
 Each run writes `runs/<time>/`: the image the VLM saw, `memory.json`, and for every command
 `domain.pddl`, `problem.pddl`, `plan.txt`, `spec.json` and `after.png`.
 
+## Real robot
+
+1. **Calibrate** (once per table setup). Put a block on each row's two end cells in turn, hand-guide
+   the gripper onto it at grasp height and press Enter:
+   ```bash
+   python calibrate.py            # 6 points: top0/top5, w0/w5, bot0/bot5 -> calibration.json
+   python calibrate.py --all      # or all 18 cells
+   python calibrate.py --check    # print the positions and compare spacing with word_config.toml
+   ```
+   `calibration.json` is `{"top0": [x, y, z], ...}` in metres in the robot base frame, z being the
+   tool point at grasp height. Cells between the measured ones are interpolated, so slightly
+   rotated or uneven rows are fine. `scene.cell_xy()` / `cell_grasp_z()` use it whenever the file
+   exists (the sim too), and fall back to `[layout]` otherwise. `--from-config` writes the ideal
+   layout as a starting file to edit by hand.
+2. **Run** with `real.py`: same pipeline as `spell.py`, moves sent through frankapy the same way as
+   `sim/franka_real.py` (it reuses its `MotionPlanner` and `run_steps`). It refuses to move the
+   real arm without a calibration.
+   ```bash
+   python real.py --assume-initial --goal-model rules --dry-run --commands "CAT"     # no robot
+   python real.py --assume-initial --sim-check                                        # same commands, MuJoCo arm
+   python real.py --assume-initial --z-offset 0.05 --no-gripper --step                # no blocks, 5 cm high
+   python real.py --image table.jpg --step                                            # Gemini reads a real photo
+   python real.py --memory runs/real-.../memory.json                                  # resume where you stopped
+   ```
+   Starting state is one of `--image` (photo -> Gemini), `--memory` (an earlier run's memory) or
+   `--assume-initial` (`[initial]` in the config). Keep a hand on the e-stop: it is open loop.
+
 ## How it works
 
 | Step | File | What happens |

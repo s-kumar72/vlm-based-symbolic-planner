@@ -12,6 +12,8 @@
     python spell.py --viewer                         # watch it (on a Mac use mjpython)
     python spell.py --gif run.gif --out-dir runs/demo
 
+For the real robot see real.py (same pipeline, frankapy instead of MuJoCo).
+
 Console commands:  WORD [constraint]   |   state   |   help   |   quit
 Examples:          CAT
                    CAT vowels red, consonants blue
@@ -26,7 +28,6 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
@@ -39,6 +40,92 @@ import logic  # noqa: E402
 import perception  # noqa: E402
 import planner  # noqa: E402
 import scene  # noqa: E402
+
+
+class ExecutionFailed(RuntimeError):
+    pass
+
+
+def need_api_key(*uses_gemini):
+    if any(uses_gemini) and "GEMINI_API_KEY" not in os.environ and "GOOGLE_API_KEY" not in os.environ:
+        sys.exit("GEMINI_API_KEY is not set. Export it, or use the offline options "
+                 "(--offline / --perception oracle / --goal-model rules).")
+
+
+def session(cfg, mem, goal_model, out: Path, commands=None, execute=None, after=None):
+    """The console loop shared by the sim and the real robot.
+
+    execute(moves) runs one command's moves and calls back mem.move after each one; it may raise
+    ExecutionFailed. after(cmd_dir) runs once a command is done (images, checks); returns False
+    if something is wrong. Returns True if every command worked.
+    """
+    commands = iter(commands) if commands else None
+    n_cmd, all_ok = 0, True
+    while True:
+        # ---------------------------------------------------------------- command
+        if commands is not None:
+            line = next(commands, None)
+            if line is None:
+                break
+            print(f"\n> {line}")
+        else:
+            try:
+                line = input("\n> ")
+            except EOFError:
+                break
+        line = line.strip()
+        if not line:
+            continue
+        if line.lower() in ("quit", "exit", "q"):
+            break
+        if line.lower() == "state":
+            print(mem.pretty())
+            continue
+        if line.lower() == "help":
+            print(__doc__.split("Console commands:")[1])
+            continue
+        n_cmd += 1
+        cmd_dir = out / f"cmd{n_cmd:02d}"
+        try:
+            word, constraint = goal_gen.parse_command(line)
+            goal_gen.check_word(word, cfg["layout"]["n_cols"])
+            # ------------------------------------------------------------ PDDL (goal model)
+            spec = goal_model(word, constraint, mem)
+            print(f"  reading: {spec.explanation}")
+            print(f"  goal: {spec.goal}")
+            if spec.constraints:
+                print(f"  constraints: {spec.constraints}")
+            if spec.extra_precondition:
+                print(f"  extra precondition: {spec.extra_precondition}")
+            # ------------------------------------------------------------ plan
+            moves = planner.plan(spec, mem, cfg["planner"]["max_expansions"], cfg["planner"]["max_targets"])
+        except (goal_gen.GoalError, logic.PDDLError, planner.PlanningError, RuntimeError) as e:
+            print(f"  can't do that: {e}")
+            all_ok = False
+            continue
+        cmd_dir.mkdir(exist_ok=True)
+        (cmd_dir / "domain.pddl").write_text(domain.domain_pddl(spec.extra_precondition))
+        (cmd_dir / "problem.pddl").write_text(domain.problem_pddl(mem, spec.goal, spec.constraints))
+        (cmd_dir / "plan.txt").write_text("".join(f"(move {b} {a} {c})\n" for b, a, c in moves))
+        (cmd_dir / "spec.json").write_text(json.dumps({"command": line, **spec.to_json()}, indent=2))
+
+        # ---------------------------------------------------------------- act
+        try:
+            if execute is None:
+                for i, (b, src, dst) in enumerate(moves, 1):
+                    print(f"  {i:2d}. {mem.blocks[b].letter}/{mem.blocks[b].color:7s} {src:>4s} -> {dst}")
+                    mem.move(b, src, dst)
+            else:
+                execute(moves)
+        except ExecutionFailed as e:
+            print(f"  FAILED: {e}\n  stopping this command; memory may no longer match the table")
+            all_ok = False
+        mem.save(out / "memory.json")
+        print(mem.pretty())
+        print(f"  word row: {mem.word()}")
+        if after is not None and after(cmd_dir) is False:
+            all_ok = False
+    return all_ok
 
 
 def main():
@@ -56,10 +143,7 @@ def main():
     args = ap.parse_args()
     if args.offline:
         args.perception, args.goal_model = "oracle", "rules"
-    if "GEMINI_API_KEY" not in os.environ and "GOOGLE_API_KEY" not in os.environ and \
-            (args.perception == "vlm" or args.goal_model == "llm"):
-        sys.exit("GEMINI_API_KEY is not set. Export it, or run with --offline "
-                 "(sim ground truth + offline rule parser).")
+    need_api_key(args.perception == "vlm", args.goal_model == "llm")
 
     cfg = scene.load_config(args.config)
     out = Path(args.out_dir)
@@ -67,7 +151,7 @@ def main():
     truth = scene.initial_layout(cfg)
     sim = scene.make_sim(cfg, truth, viewer=args.viewer, gif=args.gif)
 
-    # ---------------------------------------------------------------- 1. look once
+    # ---------------------------------------------------------------- look once
     image = scene.render(sim)
     Image.fromarray(image).save(out / "initial.png")
     print(f"perception ({args.perception}) on {out / 'initial.png'} ...")
@@ -83,86 +167,32 @@ def main():
     print(mem.pretty())
     mem.save(out / "memory.json")
 
-    goal_model = goal_gen.LLMGoalGenerator(cfg) if args.goal_model == "llm" else goal_gen.RuleGoalGenerator()
-    commands = iter(args.commands) if args.commands else None
-    n_cmd, all_ok = 0, True
-
-    try:
-        while True:
-            # ---------------------------------------------------------------- 2. command
-            if commands is not None:
-                line = next(commands, None)
-                if line is None:
-                    break
-                print(f"\n> {line}")
-            else:
-                try:
-                    line = input("\n> ")
-                except EOFError:
-                    break
-            line = line.strip()
-            if not line:
-                continue
-            if line.lower() in ("quit", "exit", "q"):
-                break
-            if line.lower() == "state":
-                print(mem.pretty())
-                continue
-            if line.lower() == "help":
-                print(__doc__.split("Console commands:")[1])
-                continue
-            n_cmd += 1
-            cmd_dir = out / f"cmd{n_cmd:02d}"
+    def execute(moves):
+        for i, (b, src, dst) in enumerate(moves, 1):
+            tag = f"{mem.blocks[b].letter}/{mem.blocks[b].color}"
             try:
-                word, constraint = goal_gen.parse_command(line)
-                goal_gen.check_word(word, cfg["layout"]["n_cols"])
-                # ------------------------------------------------------------ 3. PDDL
-                spec = goal_model(word, constraint, mem)
-                print(f"  reading: {spec.explanation}")
-                print(f"  goal: {spec.goal}")
-                if spec.constraints:
-                    print(f"  constraints: {spec.constraints}")
-                if spec.extra_precondition:
-                    print(f"  extra precondition: {spec.extra_precondition}")
-                # ------------------------------------------------------------ 4. plan
-                moves = planner.plan(spec, mem, cfg["planner"]["max_expansions"], cfg["planner"]["max_targets"])
-            except (goal_gen.GoalError, logic.PDDLError, planner.PlanningError, RuntimeError) as e:
-                print(f"  can't do that: {e}")
-                all_ok = False
-                continue
-            cmd_dir.mkdir(exist_ok=True)
-            (cmd_dir / "domain.pddl").write_text(domain.domain_pddl(spec.extra_precondition))
-            (cmd_dir / "problem.pddl").write_text(domain.problem_pddl(mem, spec.goal, spec.constraints))
-            (cmd_dir / "plan.txt").write_text("".join(f"(move {b} {a} {c})\n" for b, a, c in moves))
-            (cmd_dir / "spec.json").write_text(json.dumps({"command": line, **spec.to_json()}, indent=2))
+                dist = sim.pick_and_place(body[b], src, dst)
+            except (grid_sim.MoveFailed, KeyError) as e:
+                raise ExecutionFailed(f"move {i} ({tag} {src} -> {dst}): {e}") from e
+            print(f"  {i:2d}. {tag:9s} {src:>4s} -> {dst}  ok ({dist:.0f} mm off)")
+            mem.move(b, src, dst)
 
-            # ---------------------------------------------------------------- 5. act
-            for i, (b, src, dst) in enumerate(moves, 1):
-                tag = f"{mem.blocks[b].letter}/{mem.blocks[b].color}"
-                if args.plan_only:
-                    print(f"  {i:2d}. {tag:9s} {src:>4s} -> {dst}")
-                else:
-                    try:
-                        dist = sim.pick_and_place(body[b], src, dst)
-                        print(f"  {i:2d}. {tag:9s} {src:>4s} -> {dst}  ok ({dist:.0f} mm off)")
-                    except (grid_sim.MoveFailed, KeyError) as e:
-                        print(f"  {i:2d}. FAILED: {e}\n  stopping; memory may no longer match the table")
-                        all_ok = False
-                        break
-                mem.move(b, src, dst)
-            mem.save(out / "memory.json")
-            print(mem.pretty())
-            print(f"  word row: {mem.word()}")
-            if not args.plan_only:
-                Image.fromarray(scene.render(sim)).save(cmd_dir / "after.png")
-                mismatch = check_against_sim(sim, mem, body, cfg)
-                if mismatch:
-                    all_ok = False
-                    print(f"  WARNING: memory and sim disagree: {mismatch}")
+    def after(cmd_dir):
+        Image.fromarray(scene.render(sim)).save(cmd_dir / "after.png")
+        mismatch = check_against_sim(sim, mem, body, cfg)
+        if mismatch:
+            print(f"  WARNING: memory and sim disagree: {mismatch}")
+        return not mismatch
+
+    goal_model = goal_gen.LLMGoalGenerator(cfg) if args.goal_model == "llm" else goal_gen.RuleGoalGenerator()
+    try:
+        ok = session(cfg, mem, goal_model, out, args.commands,
+                     execute=None if args.plan_only else execute,
+                     after=None if args.plan_only else after)
     finally:
         sim.close()
     print(f"\noutputs in {out}")
-    sys.exit(0 if all_ok else 1)
+    sys.exit(0 if ok else 1)
 
 
 def check_against_sim(sim, mem, body, cfg):

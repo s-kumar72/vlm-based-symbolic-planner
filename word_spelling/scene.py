@@ -3,6 +3,7 @@
 Cells:  w0..w5 (word row), top0..top5 and bot0..bot5 (storage rows). See word_config.toml.
 Blocks: lettered, coloured cubes. Each letter is drawn onto the cube with a texture made by PIL.
 """
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,13 +28,41 @@ ROWS = ("top", "w", "bot")          # image top -> bottom
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 
-def load_config(path=CONFIG) -> dict:
+CALIBRATION = HERE / "calibration.json"
+
+
+def load_config(path=CONFIG, calibration=CALIBRATION) -> dict:
+    """calibration: robot-frame cell positions from calibrate.py. Used when the file exists
+    (pass None to ignore it); otherwise cells come from [layout]."""
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
     # grid_sim.GridSim reads cfg["robot"], cfg["motion"] and cfg["cubes"]["size_mm"]
     cfg["robot"] = cfg["franka"]
     cfg["cubes"] = cfg["blocks"]
+    cfg["calibration"] = None
+    if calibration and Path(calibration).exists():
+        cfg["calibration"] = load_calibration(cfg, calibration)
+        print(f"cell positions from {calibration}")
     return cfg
+
+
+def load_calibration(cfg, path) -> dict:
+    """{cell: [x, y, z]} in metres, robot base frame, z = tool point at grasp height.
+    Each row needs at least its two end cells; cells in between are interpolated."""
+    raw = json.loads(Path(path).read_text())
+    n = cfg["layout"]["n_cols"]
+    cal = {}
+    for row in ROWS:
+        known = {i: np.array(raw[f"{row}{i}"], float) for i in range(n) if f"{row}{i}" in raw}
+        if not {0, n - 1} <= set(known):
+            raise ValueError(f"{path}: row '{row}' needs at least {row}0 and {row}{n - 1}")
+        idx = sorted(known)
+        for i in range(n):
+            lo = max(k for k in idx if k <= i)
+            hi = min(k for k in idx if k >= i)
+            t = 0.0 if hi == lo else (i - lo) / (hi - lo)
+            cal[f"{row}{i}"] = (1 - t) * known[lo] + t * known[hi]
+    return cal
 
 
 # ================================================================ cells
@@ -55,12 +84,22 @@ def cell_row_col(cell: str):
 
 
 def cell_xy(cfg, cell: str):
-    """World (x, y) of a cell centre in metres."""
+    """World (x, y) of a cell centre in metres (calibrated if calibration.json was loaded)."""
+    if cfg.get("calibration"):
+        x, y, _ = cfg["calibration"][cell]
+        return float(x), float(y)
     lay = cfg["layout"]
     row, col = cell_row_col(cell)
     dx = {"top": 1, "w": 0, "bot": -1}[row] * lay["row_spacing_mm"]
     y = ((lay["n_cols"] - 1) / 2 - col) * lay["cell_pitch_mm"]
     return (lay["word_row_x_mm"] + dx) / 1000, y / 1000
+
+
+def cell_grasp_z(cfg, cell: str):
+    """Tool-point height for grasping a block in this cell (calibrated z, else [franka])."""
+    if cfg.get("calibration"):
+        return float(cfg["calibration"][cell][2])
+    return (cfg["robot"]["table_top_mm"] + cfg["robot"]["grasp_height_mm"]) / 1000
 
 
 # ================================================================ blocks

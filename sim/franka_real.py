@@ -115,6 +115,9 @@ class MotionPlanner:
         self.grasp = top + self.r["grasp_height_mm"] / 1000 + z_offset
         self.place = self.grasp + self.mo["place_drop_mm"] / 1000
         self.max_ik_err = self.max_line_dev = 0.0
+        # other layouts (word_spelling/real.py) replace these two
+        self.place_xy = lambda p: gs.place_xy(cfg, p)
+        self.grasp_z = lambda p: self.grasp
 
     def _full(self, q):
         return np.concatenate([q, [0.04, 0.04]])
@@ -168,7 +171,9 @@ class MotionPlanner:
 
     def pick_and_place(self, q, src, dst):
         """Returns (steps, q_end). Steps: ("move", path, speed) or ("grip", "open"/"close", label)."""
-        (sx, sy), (dx, dy) = gs.place_xy(self.cfg, src), gs.place_xy(self.cfg, dst)
+        (sx, sy), (dx, dy) = self.place_xy(src), self.place_xy(dst)
+        drop = self.place - self.grasp
+        sz, dz = self.grasp_z(src), self.grasp_z(dst) + drop
         steps = []
 
         def move(target, speed):
@@ -180,14 +185,35 @@ class MotionPlanner:
         here = self.tcp(q)
         move([here[0], here[1], max(here[2], self.transit)], TRANSIT_SPEED)
         move([sx, sy, self.transit], TRANSIT_SPEED)
-        move([sx, sy, self.grasp], APPROACH_SPEED)
+        move([sx, sy, sz], APPROACH_SPEED)
         steps.append(("grip", "close", f"pick {src}"))
         move([sx, sy, self.transit], APPROACH_SPEED)
         move([dx, dy, self.transit], TRANSIT_SPEED)
-        move([dx, dy, self.place], APPROACH_SPEED)
+        move([dx, dy, dz], APPROACH_SPEED)
         steps.append(("grip", "open", f"place {dst}"))
         move([dx, dy, self.transit], APPROACH_SPEED)
         return steps, q
+
+
+def run_steps(arm, steps, speed_scale, step=False, gripper=True):
+    """Send one pick-and-place (from MotionPlanner.pick_and_place) to a frankapy-like arm.
+    step=True waits for Enter before every grip; 'q' raises KeyboardInterrupt."""
+    for kind, *rest in steps:
+        if kind == "move":
+            path, speed = rest
+            err = np.max(np.abs(np.array(arm.get_joints()) - path[0]))
+            if err > START_TOL:
+                raise RuntimeError(f"robot is {err:.3f} rad from where the next move starts; stopping")
+            for q0, q1 in zip(path[:-1], path[1:]):
+                dur = max(MIN_MOVE_TIME, 1.875 * np.max(np.abs(q1 - q0)) / (speed * speed_scale))
+                arm.goto_joints([float(v) for v in q1], duration=float(dur))
+        else:
+            action, label = rest
+            if step and input(f"   next: {label}  [Enter = go, q = quit] ").strip().lower() == "q":
+                raise KeyboardInterrupt
+            print(f"   {label}")
+            if gripper:
+                arm.close_gripper() if action == "close" else arm.open_gripper()
 
 
 def main():
@@ -266,23 +292,8 @@ def main():
     try:
         for i, (name, a, b, steps) in enumerate(jobs, 1):
             print(f"\n{i}. {name}: {a} -> {b}")
-            for kind, *rest in steps:
-                if kind == "move":
-                    path, speed = rest
-                    err = np.max(np.abs(np.array(arm.get_joints()) - path[0]))
-                    if err > START_TOL:
-                        raise RuntimeError(f"robot is {err:.3f} rad from where the next move starts; stopping")
-                    for q0, q1 in zip(path[:-1], path[1:]):
-                        dur = max(MIN_MOVE_TIME, 1.875 * np.max(np.abs(q1 - q0)) / (speed * args.speed))
-                        arm.goto_joints([float(v) for v in q1], duration=float(dur))
-                else:
-                    action, label = rest
-                    if args.step and not (args.dry_run or args.sim_check):
-                        if input(f"   next: {label}  [Enter = go, q = quit] ").strip().lower() == "q":
-                            raise KeyboardInterrupt
-                    print(f"   {label}")
-                    if not args.no_gripper:
-                        arm.close_gripper() if action == "close" else arm.open_gripper()
+            run_steps(arm, steps, args.speed, step=args.step and not (args.dry_run or args.sim_check),
+                      gripper=not args.no_gripper)
         arm.goto_joints(list(fs.HOME_Q), duration=4.0)
     except KeyboardInterrupt:
         sys.exit("\nStopped by the operator. The robot is left where it is.")
