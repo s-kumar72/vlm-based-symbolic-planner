@@ -125,14 +125,18 @@ def build_scene(cfg, robot, placement, name="grid_scene.xml") -> Path:
 # ================================================================ simulation
 
 class GridSim:
-    def __init__(self, cfg, robot, placement, viewer=False, gif=None):
+    def __init__(self, cfg, robot, placement, viewer=False, gif=None,
+                 scene_path=None, place_xy_fn=None, places=None):
+        """scene_path / place_xy_fn / places let other layouts (e.g. word_spelling) reuse
+        the IK and pick-and-place; by default the 2D grid from sim_config.toml is used."""
         self.cfg, self.robot, self.mo, self.r = cfg, robot, cfg["motion"], cfg["robot"]
         self.n = robot["n_arm"]
         self.top = self.r["table_top_mm"] / 1000
-        self.m = mujoco.MjModel.from_xml_path(str(build_scene(cfg, robot, placement)))
+        self.m = mujoco.MjModel.from_xml_path(str(scene_path or build_scene(cfg, robot, placement)))
         self.d = mujoco.MjData(self.m)
         self.n_sub = round(CTRL_DT / self.m.opt.timestep)
-        self.places = all_places(cfg)
+        self.places = places or all_places(cfg)
+        self.place_xy = place_xy_fn or (lambda p: place_xy(cfg, p))
 
         self.ik_model = mujoco.MjModel.from_xml_path(str(robot["dir"] / robot["include"]))
         self.ik = mink.Configuration(self.ik_model)
@@ -203,8 +207,8 @@ class GridSim:
     def where(self, token):
         b = self.d.body(body_name(token))
         x, y, z = b.xpos
-        place = min(self.places, key=lambda p: math.dist(place_xy(self.cfg, p), (x, y)))
-        dist = math.dist(place_xy(self.cfg, place), (x, y)) * 1000
+        place = min(self.places, key=lambda p: math.dist(self.place_xy(p), (x, y)))
+        dist = math.dist(self.place_xy(place), (x, y)) * 1000
         upright = np.abs(b.xmat.reshape(3, 3)[2]).max() > math.cos(math.radians(15))
         height = (z - self.cfg["cubes"]["size_mm"] / 2000 - self.top) * 1000
         return place, dist, upright, height
@@ -213,7 +217,7 @@ class GridSim:
         top, mo, r = self.top, self.mo, self.r
         transit = top + mo["transit_height_mm"] / 1000
         grasp = top + r["grasp_height_mm"] / 1000
-        (sx, sy), (dx, dy) = place_xy(self.cfg, src), place_xy(self.cfg, dst)
+        (sx, sy), (dx, dy) = self.place_xy(src), self.place_xy(dst)
         self.ik.update(self._full(self.d.qpos[:self.n]))
         here = self.tool()
         self.go(np.array([here[0], here[1], max(here[2], transit)]))

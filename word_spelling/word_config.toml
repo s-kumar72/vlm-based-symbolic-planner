@@ -1,0 +1,78 @@
+# Word-spelling task: a Franka spells words with lettered, coloured blocks.
+#
+# Table layout, as seen in the overhead camera image (robot at the bottom of the image):
+#
+#     top0  top1  top2  top3  top4  top5      <- storage row (far from the robot)
+#     w0    w1    w2    w3    w4    w5        <- word row (the word is read left to right)
+#     bot0  bot1  bot2  bot3  bot4  bot5      <- storage row (near the robot)
+#
+# All three rows are parallel to the robot's y axis. Column 0 is on the left of the image,
+# which is the robot's left (+y).
+
+[layout]
+word_row_x_mm = 500.0     # distance of the word row from the robot base
+row_spacing_mm = 110.0    # word row <-> each storage row
+cell_pitch_mm = 60.0      # centre-to-centre distance along a row
+n_cols = 6
+
+[blocks]
+size_mm = 40.0
+mass_kg = 0.05
+friction = 1.5
+
+[blocks.colors]           # every colour the blocks can have (rgba)
+red = [0.85, 0.12, 0.12, 1.0]
+blue = [0.12, 0.30, 0.85, 1.0]
+green = [0.10, 0.65, 0.20, 1.0]
+yellow = [0.95, 0.80, 0.10, 1.0]
+
+# Starting arrangement of the sim (the robot does NOT read this; it reads the camera image).
+# cell = "LETTER color"
+[initial]
+top0 = "C blue"
+top1 = "A red"
+top2 = "T blue"
+top3 = "D blue"
+top4 = "O red"
+top5 = "G green"
+bot0 = "R blue"
+bot1 = "E red"
+bot2 = "S red"
+bot3 = "N yellow"
+bot4 = "A blue"
+bot5 = "T red"
+
+[motion]
+transit_height_mm = 120.0
+place_drop_mm = 3.0
+step_mm = 10.0
+close_steps = 8
+place_tolerance_mm = 15.0
+
+[franka]
+table_top_mm = 0.0
+grasp_height_mm = 20.0
+yaw_deg = 0.0             # fingers close along the robot's x axis (across the rows)
+gripper_open = 0.04
+gripper_closed = 0.0125
+
+[perception]
+# Gemini Robotics-ER reads the first image (same client as gemini-robotics-er2/vlm.py).
+model_id = "gemini-robotics-er-2-preview"
+api_version = "v1beta"
+votes = 2
+max_attempts = 5
+requests_per_minute = 5
+rate_limit_retries = 5
+
+[goal_model]
+# Model that turns "word + constraint" into PDDL goal / constraints.
+model_id = "gemini-robotics-er-2-preview"
+api_version = "v1beta"
+max_attempts = 3          # re-ask with the parser / checker error if the PDDL is bad
+requests_per_minute = 5
+rate_limit_retries = 5
+
+[planner]
+max_expansions = 200000
+max_targets = 50          # goal configurations to try before giving up
