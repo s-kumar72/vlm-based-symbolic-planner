@@ -1,7 +1,7 @@
 """Word spelling on the REAL Franka through frankapy. Same pipeline as spell.py (perception once,
 memory, goal model -> PDDL -> planner) but the moves go to the robot the same way as
 sim/franka_real.py: joint paths planned with mink IK on the Lab 3 Panda model, then goto_joints
-and open/close_gripper. Open loop: the robot trusts its memory. Never run alone; keep a hand on
+and goto_gripper(open width) / close_gripper. Open loop: the robot trusts its memory. Never run alone; keep a hand on
 the e-stop.
 
 Cell positions come from calibration.json (run calibrate.py first); without it the ideal
@@ -76,6 +76,10 @@ def main():
               "Run calibrate.py first.")
         if real:
             sys.exit("Refusing to move the real robot without a calibration.")
+    width = cfg["gripper_open_width"]
+    if width is not None and not 0.045 <= width <= 0.08:
+        sys.exit(f"gripper_open_width {width} m must be between 0.045 (40 mm block + margin) and 0.08")
+    print("gripper opens with " + (f"goto_gripper({width:.3f})" if width is not None else "open_gripper()"))
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -113,7 +117,8 @@ def main():
         print("\nAbout to move the REAL robot.")
         print("  - a partner is present with a hand on the e-stop")
         print(f"  - cells from {args.calibration}")
-        print(f"  - z offset {args.z_offset:.3f} m, speed {args.speed:.2f}, gripper {'OFF' if args.no_gripper else 'on'}")
+        print(f"  - z offset {args.z_offset:.3f} m, speed {args.speed:.2f}, gripper {'OFF' if args.no_gripper else 'on'}"
+              + (f", opens to {width * 1000:.0f} mm" if width is not None and not args.no_gripper else ""))
         if not args.yes and input("Type 'go' to start: ").strip().lower() != "go":
             sys.exit("Aborted.")
         from frankapy import FrankaArm
@@ -122,7 +127,7 @@ def main():
     arm.reset_joints()
     arm.goto_joints(list(fs.HOME_Q), duration=4.0)
     if not args.no_gripper:
-        arm.open_gripper()
+        fr.open_to(arm, width)
 
     def execute(moves):
         # plan every joint path of this command before anything moves, so IK problems show up first
@@ -141,7 +146,8 @@ def main():
         for i, (b, a, c, steps) in enumerate(jobs, 1):
             print(f"  {i:2d}. {mem.blocks[b].letter}/{mem.blocks[b].color:7s} {a:>4s} -> {c}")
             try:
-                fr.run_steps(arm, steps, args.speed, step=args.step and real, gripper=not args.no_gripper)
+                fr.run_steps(arm, steps, args.speed, step=args.step and real, gripper=not args.no_gripper,
+                             open_width=width)
             except (RuntimeError, KeyboardInterrupt) as e:
                 raise spell.ExecutionFailed(str(e) or "stopped by the operator; the robot is left where it is") from e
             mem.move(b, a, c)

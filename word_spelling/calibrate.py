@@ -15,7 +15,9 @@ rows may be slightly rotated or unevenly placed. --all records all 18 cells inst
     python calibrate.py --check            # print the loaded positions and spacing, no robot
 
 You can also write calibration.json by hand: {"top0": [x, y, z], ...} in metres, robot base frame,
-z = tool point (centre between the finger pads) at grasp height.
+z = tool point (centre between the finger pads) at grasp height. An optional
+"gripper_open_width": 0.06 sets how far real.py opens the gripper (goto_gripper, metres finger to
+finger); without it [franka] gripper_open_width in word_config.toml is used.
 """
 import argparse
 import json
@@ -68,8 +70,10 @@ def record(cfg, cells):
 
 def from_config(cfg):
     cfg = dict(cfg, calibration=None)
-    return {c: [round(v, 4) for v in (*scene.cell_xy(cfg, c), scene.cell_grasp_z(cfg, c))]
-            for c in scene.cell_names(cfg)}
+    out = {c: [round(v, 4) for v in (*scene.cell_xy(cfg, c), scene.cell_grasp_z(cfg, c))]
+           for c in scene.cell_names(cfg)}
+    out["gripper_open_width"] = cfg["franka"]["gripper_open_width"]
+    return out
 
 
 def report(cfg, cal):
@@ -90,6 +94,18 @@ def report(cfg, cal):
             got = 1000 * math.dist(cal[f"{a}{i}"][:2], cal[f"{b}{i}"][:2])
             if abs(got - lay["row_spacing_mm"]) > 15:
                 warn.append(f"{a}{i} -> {b}{i}: {got:.0f} mm, config says {lay['row_spacing_mm']:.0f}")
+    width = cfg.get("gripper_open_width")
+    if width is not None:
+        # fingers close along the robot's x axis, i.e. towards the neighbouring rows
+        gap = min(math.dist(cal[f"{a}{i}"][:2], cal[f"{b}{i}"][:2]) for a, b in (("top", "w"), ("w", "bot"))
+                  for i in range(n))
+        room = gap - cfg["blocks"]["size_mm"] / 2000 - 0.012          # neighbour's edge, ~12 mm finger
+        print(f"  gripper opens to {width * 1000:.0f} mm; rows are {gap * 1000:.0f} mm apart at the closest")
+        if width / 2 > room:
+            warn.append(f"gripper_open_width {width * 1000:.0f} mm may hit blocks in the next row "
+                        f"(keep it under about {2 * room * 1000:.0f} mm)")
+        if width < cfg["blocks"]["size_mm"] / 1000 + 0.005:
+            warn.append(f"gripper_open_width {width * 1000:.0f} mm is too narrow for the {cfg['blocks']['size_mm']:.0f} mm blocks")
     zs = [cal[c][2] * 1000 for c in cal]
     if max(zs) - min(zs) > 10:
         warn.append(f"grasp heights vary by {max(zs) - min(zs):.0f} mm (table not level, or a bad click?)")
@@ -117,9 +133,13 @@ def main():
     cfg = scene.load_config(calibration=None)
     raw = from_config(cfg) if args.from_config else record(cfg, reference_cells(cfg, args.all))
     out = Path(args.out)
+    if not args.from_config:
+        old = json.loads(out.read_text()) if out.exists() else {}
+        raw["gripper_open_width"] = old.get("gripper_open_width", cfg["franka"]["gripper_open_width"])
     if out.exists() and input(f"{out} exists; overwrite? [y/N] ").strip().lower() != "y":
         sys.exit("Not saved.")
     out.write_text(json.dumps(raw, indent=2) + "\n")
+    cfg["gripper_open_width"] = raw.get("gripper_open_width")
     print(f"\nSaved {out}")
     report(cfg, scene.load_calibration(cfg, out))
 

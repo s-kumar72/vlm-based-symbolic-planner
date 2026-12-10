@@ -40,15 +40,20 @@ def load_config(path=CONFIG, calibration=CALIBRATION) -> dict:
     cfg["robot"] = cfg["franka"]
     cfg["cubes"] = cfg["blocks"]
     cfg["calibration"] = None
+    cfg["gripper_open_width"] = cfg["franka"].get("gripper_open_width")
     if calibration and Path(calibration).exists():
         cfg["calibration"] = load_calibration(cfg, calibration)
+        width = json.loads(Path(calibration).read_text()).get("gripper_open_width")
+        if width is not None:
+            cfg["gripper_open_width"] = float(width)
         print(f"cell positions from {calibration}")
     return cfg
 
 
 def load_calibration(cfg, path) -> dict:
     """{cell: [x, y, z]} in metres, robot base frame, z = tool point at grasp height.
-    Each row needs at least its two end cells; cells in between are interpolated."""
+    Each row needs at least its two end cells; cells in between are interpolated.
+    Optional "gripper_open_width": finger-to-finger opening in metres for goto_gripper (real.py)."""
     raw = json.loads(Path(path).read_text())
     n = cfg["layout"]["n_cols"]
     cal = {}

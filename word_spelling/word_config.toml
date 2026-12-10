@@ -53,8 +53,12 @@ place_tolerance_mm = 15.0
 table_top_mm = 0.0
 grasp_height_mm = 20.0
 yaw_deg = 0.0             # fingers close along the robot's x axis (across the rows)
-gripper_open = 0.04
+gripper_open = 0.04         # sim: per-finger opening
 gripper_closed = 0.0125
+# Real robot (real.py): open with goto_gripper(width) instead of open_gripper(), so the fingers
+# don't open the full 80 mm into the neighbouring rows. "gripper_open_width" in calibration.json
+# overrides this. Finger to finger, metres; must be more than the 40 mm block.
+gripper_open_width = 0.06
 
 [perception]
 # Gemini Robotics-ER reads the first image (same client as gemini-robotics-er2/vlm.py).

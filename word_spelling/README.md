@@ -53,7 +53,10 @@ Each run writes `runs/<time>/`: the image the VLM saw, `memory.json`, and for ev
    python calibrate.py --check    # print the positions and compare spacing with word_config.toml
    ```
    `calibration.json` is `{"top0": [x, y, z], ...}` in metres in the robot base frame, z being the
-   tool point at grasp height. Cells between the measured ones are interpolated, so slightly
+   tool point at grasp height, plus an optional `"gripper_open_width": 0.06`: `real.py` opens the
+   gripper with `goto_gripper(width)` instead of `open_gripper()` so the fingers don't open into the
+   next row (default `[franka] gripper_open_width` in `word_config.toml`; `--check` warns if it
+   could hit a neighbouring block). Cells between the measured ones are interpolated, so slightly
    rotated or uneven rows are fine. `scene.cell_xy()` / `cell_grasp_z()` use it whenever the file
    exists (the sim too), and fall back to `[layout]` otherwise. `--from-config` writes the ideal
    layout as a starting file to edit by hand.

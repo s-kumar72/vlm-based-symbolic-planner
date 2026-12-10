@@ -62,6 +62,11 @@ class DryRunArm:
         if self.verbose:
             print("      close_gripper()")
 
+    def goto_gripper(self, width, **kw):
+        self.n_grips += 1
+        if self.verbose:
+            print(f"      goto_gripper({width:.4f})")
+
 
 class SimArm(DryRunArm):
     """Plays the exact frankapy commands on the MuJoCo Franka (min-jerk joint moves)."""
@@ -94,6 +99,10 @@ class SimArm(DryRunArm):
     def close_gripper(self):
         super().close_gripper()
         self.sim.set_gripper(self.cfg["robot"]["gripper_closed"])
+
+    def goto_gripper(self, width, **kw):
+        super().goto_gripper(width, **kw)
+        self.sim.set_gripper(float(np.clip(width / 2, 0.005, 0.04)))   # sim control is per finger
 
 
 class MotionPlanner:
@@ -195,9 +204,18 @@ class MotionPlanner:
         return steps, q
 
 
-def run_steps(arm, steps, speed_scale, step=False, gripper=True):
+def open_to(arm, open_width=None):
+    """open_gripper(), or goto_gripper(open_width) when a width (m, finger to finger) is given."""
+    if open_width is None:
+        arm.open_gripper()
+    else:
+        arm.goto_gripper(open_width)
+
+
+def run_steps(arm, steps, speed_scale, step=False, gripper=True, open_width=None):
     """Send one pick-and-place (from MotionPlanner.pick_and_place) to a frankapy-like arm.
-    step=True waits for Enter before every grip; 'q' raises KeyboardInterrupt."""
+    step=True waits for Enter before every grip; 'q' raises KeyboardInterrupt.
+    open_width: open with goto_gripper(open_width) instead of open_gripper()."""
     for kind, *rest in steps:
         if kind == "move":
             path, speed = rest
@@ -213,7 +231,7 @@ def run_steps(arm, steps, speed_scale, step=False, gripper=True):
                 raise KeyboardInterrupt
             print(f"   {label}")
             if gripper:
-                arm.close_gripper() if action == "close" else arm.open_gripper()
+                arm.close_gripper() if action == "close" else open_to(arm, open_width)
 
 
 def main():
