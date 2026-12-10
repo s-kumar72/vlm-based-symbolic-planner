@@ -1,16 +1,18 @@
 """One look at the table: overhead image -> which lettered, coloured block is in which cell.
 
-    VLMPerception     Gemini Robotics-ER (reuses GeminiVLM and ask_until_agree from
-                      gemini-robotics-er2/vlm.py: votes until two answers match).
+    VLMPerception     Gemini Robotics-ER (reuses ask_until_agree from gemini-robotics-er2/vlm.py:
+                      votes until two answers match; client from gemini_client.py).
     OraclePerception  reads the sim's ground truth instead; for testing without an API key.
 """
 import sys
 from io import BytesIO
 from pathlib import Path
+from typing import List, Tuple
 
 from PIL import Image
 from pydantic import BaseModel
 
+import gemini_client
 import scene
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gemini-robotics-er2"))
@@ -26,10 +28,10 @@ class SeenBlock(BaseModel):
 
 
 class TableReading(BaseModel):
-    blocks: list[SeenBlock]
+    blocks: List[SeenBlock]
 
 
-def prompt(cfg) -> tuple[str, str]:
+def prompt(cfg) -> Tuple[str, str]:
     n = cfg["layout"]["n_cols"]
     colors = ", ".join(sorted(cfg["blocks"]["colors"]))
     system = f"""\
@@ -45,7 +47,7 @@ and its colour, which is one of: {colors}."""
     return system, "Read every block on the table."
 
 
-def parse_reading(raw: dict, cfg) -> tuple[dict, list]:
+def parse_reading(raw: dict, cfg) -> Tuple[dict, list]:
     """-> ({cell: (letter, color)}, errors)."""
     n = cfg["layout"]["n_cols"]
     colors = set(cfg["blocks"]["colors"])
@@ -91,7 +93,7 @@ class VLMPerception:
         self.vlm_mod = vlm
         self.cfg = cfg
         p = cfg["perception"]
-        self.client = vlm.GeminiVLM(p["model_id"], p["api_version"], p["requests_per_minute"], p["rate_limit_retries"])
+        self.client = gemini_client.make_client(p)     # SDK, or plain REST on Python 3.8
 
     def __call__(self, image) -> dict:
         system, user = prompt(self.cfg)

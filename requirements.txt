@@ -1,5 +1,5 @@
 # VLM (gemini-robotics-er2)
-google-genai>=1.0
+google-genai>=1.0; python_version >= "3.9"   # on 3.8 word_spelling calls the REST API directly
 pillow>=10.0
 pydantic>=2.0
 

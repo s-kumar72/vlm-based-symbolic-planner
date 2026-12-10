@@ -1,7 +1,7 @@
 """Command ("CAT", "vowels red, consonants blue") -> PDDL goal, PDDL3 constraints, extra precondition.
 
 Two back ends:
-  LLMGoalGenerator   asks a Gemini model (same client as gemini-robotics-er2/vlm.py). The PDDL
+  LLMGoalGenerator   asks a Gemini model (client from gemini_client.py). The PDDL
                      it writes is parsed and checked; on an error it is asked again with the
                      error message (up to [goal_model] max_attempts).
   RuleGoalGenerator  offline fallback for a few common phrasings, for testing without an API key.
@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 import domain
+import gemini_client
 import logic
 import planner
 import scene
@@ -115,10 +116,9 @@ class GoalReply(BaseModel):
 
 class LLMGoalGenerator:
     def __init__(self, cfg):
-        import vlm
         m = cfg["goal_model"]
         self.max_attempts = m["max_attempts"]
-        self.vlm = vlm.GeminiVLM(m["model_id"], m["api_version"], m["requests_per_minute"], m["rate_limit_retries"])
+        self.vlm = gemini_client.make_client(m)        # SDK, or plain REST on Python 3.8
 
     def __call__(self, word, constraint, mem) -> planner.Spec:
         system = SYSTEM.format(domain=domain.domain_pddl(), colors=", ".join(sorted(mem.cfg["blocks"]["colors"])))
@@ -127,7 +127,12 @@ class LLMGoalGenerator:
                 f"User's constraint: {constraint or '(none)'}")
         feedback = ""
         for attempt in range(1, self.max_attempts + 1):
-            raw = self.vlm.generate_json(system, [], user + feedback, GoalReply)
+            try:
+                raw = self.vlm.generate_json(system, [], user + feedback, GoalReply)
+            except (ValueError, KeyError) as e:      # unparsable / empty answer
+                print(f"  [goal model {attempt}] bad response: {e}", file=sys.stderr)
+                last = e
+                continue
             spec = planner.Spec(goal=raw["goal"], constraints=raw.get("constraints", ""),
                                 extra_precondition=raw.get("extra_precondition", ""),
                                 explanation=raw.get("explanation", ""), word=word)

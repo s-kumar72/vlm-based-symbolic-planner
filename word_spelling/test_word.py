@@ -121,6 +121,56 @@ def test_perception_parse():
     assert cells == {"top0": ("C", "blue")} and len(errors) == 2
 
 
+def test_rest_client_with_local_server():
+    """GeminiREST (used where google-genai can't be installed, e.g. Python 3.8) against a fake
+    server: checks the request it sends, a 429 retry, and that the answer is parsed."""
+    import json
+    import os
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import gemini_client
+    got, answers = [], [None, {"blocks": [{"row": "top", "col": 0, "letter": "C", "color": "blue"}]}]
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.headers.get("x-goog-api-key"),
+                        json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            ans = answers[len(got) - 1]
+            if ans is None:
+                body, code = b'{"error": {"message": "Please retry in 0.01s"}}', 429
+            else:
+                body, code = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(ans)}]}}]}).encode(), 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    old = os.environ.get("GEMINI_API_KEY")
+    os.environ["GEMINI_API_KEY"] = "test-key"
+    try:
+        c = gemini_client.GeminiREST("m", rate_limit_retries=2)
+        c.url = f"http://127.0.0.1:{srv.server_address[1]}/"
+        out = c.generate_json("sys", [b"jpegbytes"], "read", perception.TableReading)
+    finally:
+        srv.shutdown()
+        if old is None:
+            del os.environ["GEMINI_API_KEY"]
+        else:
+            os.environ["GEMINI_API_KEY"] = old
+    assert out == answers[1] and len(got) == 2 and got[0][0] == "test-key"
+    body = got[1][1]
+    schema = body["generationConfig"]["responseSchema"]
+    assert schema["properties"]["blocks"]["items"]["properties"]["letter"] == {"type": "STRING"}
+    assert body["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "image/jpeg"
+    assert body["systemInstruction"]["parts"][0]["text"] == "sys"
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_")]
     for n, f in tests:
