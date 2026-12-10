@@ -17,6 +17,7 @@ Where the blocks start (pick one):
     python real.py --assume-initial --z-offset 0.05 --no-gripper --step             # no blocks, 5 cm high
     python real.py --image table.jpg --step                                         # Enter before every grip
     python real.py --image table.jpg                                                # full run
+    python real.py --image table.jpg --smooth      # stream each line as one motion (no stop-and-go)
 """
 import argparse
 import sys
@@ -64,6 +65,9 @@ def main():
     ap.add_argument("--z-offset", type=float, default=0.0, help="raise grasp/place heights by this many metres")
     ap.add_argument("--speed", type=float, default=0.5, help="scale on joint speeds (default 0.5)")
     ap.add_argument("--no-gripper", action="store_true", help="never open/close the gripper")
+    ap.add_argument("--smooth", action="store_true",
+                    help="stream each straight line as one continuous motion (frankapy dynamic joint "
+                         "skill) instead of several goto_joints that each stop")
     ap.add_argument("--yes", action="store_true", help="skip the 'go' confirmation")
     ap.add_argument("--out-dir", default=str(HERE / "runs" / ("real-" + time.strftime("%Y%m%d-%H%M%S"))))
     args = ap.parse_args()
@@ -107,6 +111,8 @@ def main():
     mp = fr.MotionPlanner(cfg, args.z_offset)
     mp.place_xy = lambda c: scene.cell_xy(cfg, c)
     mp.grasp_z = lambda c: scene.cell_grasp_z(cfg, c) + args.z_offset
+    mp.thin = not args.smooth          # smooth mode streams the dense path
+    streamer = None
 
     if args.sim_check:
         layout = {c: mem.blocks[b] for c, b in mem.cells.items() if b}
@@ -123,6 +129,8 @@ def main():
             sys.exit("Aborted.")
         from frankapy import FrankaArm
         arm = FrankaArm()
+        if args.smooth:
+            streamer = fr.FrankapyStreamer(arm)
 
     arm.reset_joints()
     arm.goto_joints(list(fs.HOME_Q), duration=4.0)
@@ -146,8 +154,12 @@ def main():
         for i, (b, a, c, steps) in enumerate(jobs, 1):
             print(f"  {i:2d}. {mem.blocks[b].letter}/{mem.blocks[b].color:7s} {a:>4s} -> {c}")
             try:
-                fr.run_steps(arm, steps, args.speed, step=args.step and real, gripper=not args.no_gripper,
-                             open_width=width)
+                if args.smooth:
+                    fr.stream_steps(arm, steps, args.speed, step=args.step and real, gripper=not args.no_gripper,
+                                    open_width=width, streamer=streamer)
+                else:
+                    fr.run_steps(arm, steps, args.speed, step=args.step and real, gripper=not args.no_gripper,
+                                 open_width=width)
             except (RuntimeError, KeyboardInterrupt) as e:
                 raise spell.ExecutionFailed(str(e) or "stopped by the operator; the robot is left where it is") from e
             mem.move(b, a, c)

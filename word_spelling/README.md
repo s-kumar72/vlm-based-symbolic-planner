@@ -70,6 +70,9 @@ Each run writes `runs/<time>/`: the image the VLM saw, `memory.json`, and for ev
    python real.py --image table.jpg --step                                            # Gemini reads a real photo
    python real.py --memory runs/real-.../memory.json                                  # resume where you stopped
    ```
+   Add `--smooth` to stream each straight line (lift, traverse, descend) as one continuous
+   minimum-jerk motion through frankapy's dynamic joint skill, instead of a chain of
+   `goto_joints` calls that each start and stop.
    Starting state is one of `--image` (photo -> Gemini), `--memory` (an earlier run's memory) or
    `--assume-initial` (`[initial]` in the config). Keep a hand on the e-stop: it is open loop.
 

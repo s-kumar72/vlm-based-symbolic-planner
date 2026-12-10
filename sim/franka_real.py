@@ -31,6 +31,8 @@ LINE_TOL = 0.002      # m, allowed TCP drift from a straight approach when thinn
 START_TOL = 0.05      # rad, robot must be this close to where the next move starts
 IK_TOL = 0.003        # m
 TRANSIT_SPEED, APPROACH_SPEED = 0.8, 0.25   # rad/s before --speed scaling (as in Vamsi's Lab 3)
+STREAM_DT = 0.02      # s, joint targets streamed at 50 Hz in smooth mode (as in frankapy's run_dynamic_joints.py)
+MIN_STREAM_TIME = 0.5  # s, shortest streamed segment
 
 
 class DryRunArm:
@@ -66,6 +68,14 @@ class DryRunArm:
         self.n_grips += 1
         if self.verbose:
             print(f"      goto_gripper({width:.4f})")
+
+    def stream(self, traj, T):
+        """Smooth mode: one continuous joint trajectory (targets every STREAM_DT seconds)."""
+        self.q = np.array(traj[-1], float)
+        self.n_moves += 1
+        self.total_time += T
+        if self.verbose:
+            print(f"      stream {len(traj)} joint targets over {T:.1f} s -> {np.round(self.q, 3).tolist()}")
 
 
 class SimArm(DryRunArm):
@@ -104,6 +114,14 @@ class SimArm(DryRunArm):
         super().goto_gripper(width, **kw)
         self.sim.set_gripper(float(np.clip(width / 2, 0.005, 0.04)))   # sim control is per finger
 
+    def stream(self, traj, T):
+        DryRunArm.stream(self, traj, T)
+        k = max(1, round(gs.CTRL_DT / STREAM_DT))
+        for q in list(traj[k::k]) + [traj[-1]]:
+            self.sim.q_des = np.array(q, float)
+            self.sim.sim()
+        self.sim.sim(2)
+
 
 class MotionPlanner:
     """Straight tool-point lines -> joint paths with mink IK on Lab 3's Panda model."""
@@ -124,6 +142,7 @@ class MotionPlanner:
         self.grasp = top + self.r["grasp_height_mm"] / 1000 + z_offset
         self.place = self.grasp + self.mo["place_drop_mm"] / 1000
         self.max_ik_err = self.max_line_dev = 0.0
+        self.thin = True   # False: keep every IK point (step_mm apart) for streaming in smooth mode
         # other layouts (word_spelling/real.py) replace these two
         self.place_xy = lambda p: gs.place_xy(cfg, p)
         self.grasp_z = lambda p: self.grasp
@@ -154,7 +173,7 @@ class MotionPlanner:
             if err > IK_TOL:
                 raise RuntimeError(f"IK can't reach {np.round(p, 3)} (off by {err * 1000:.0f} mm)")
             path.append(q)
-        return self._thin(path)
+        return self._thin(path) if self.thin else path
 
     def _deviation(self, qa, qb):
         pa, pb = self.tcp(qa), self.tcp(qb)
@@ -202,6 +221,81 @@ class MotionPlanner:
         steps.append(("grip", "open", f"place {dst}"))
         move([dx, dy, self.transit], APPROACH_SPEED)
         return steps, q
+
+
+def time_trajectory(path, speed):
+    """Dense joint path -> joint targets every STREAM_DT s, with ONE minimum-jerk speed profile over
+    the whole straight line (no stop at the intermediate waypoints). Peak joint speed ~= speed."""
+    P = np.array(path, float)
+    s = np.concatenate([[0.0], np.cumsum(np.max(np.abs(np.diff(P, axis=0)), axis=1))])
+    if len(P) < 2 or s[-1] < 1e-6:
+        return [P[-1]], 0.0
+    T = max(MIN_STREAM_TIME, 1.875 * s[-1] / speed)
+    ts = np.arange(0.0, T, STREAM_DT)
+    u = np.append(ts, T) / T
+    target = (10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5) * s[-1]
+    traj = np.stack([np.interp(target, s, P[:, j]) for j in range(P.shape[1])], axis=1)
+    return list(traj), T
+
+
+class FrankapyStreamer:
+    """Streams a joint trajectory to frankapy's dynamic joint skill, following frankapy's
+    examples/run_dynamic_joints.py: goto_joints(dynamic=True), then JointPositionSensorMessage
+    targets on the sensor topic, then a ShouldTerminate message."""
+
+    def __init__(self, fa):
+        import rospy
+        from frankapy import FrankaConstants as FC
+        from franka_interface_msgs.msg import SensorDataGroup
+        self.fa, self.rospy = fa, rospy
+        self.pub = rospy.Publisher(FC.DEFAULT_SENSOR_PUBLISHER_TOPIC, SensorDataGroup, queue_size=1000)
+        self.rate = rospy.Rate(1 / STREAM_DT)
+
+    def stream(self, traj, T):
+        from frankapy import SensorDataMessageType
+        from frankapy.proto import JointPositionSensorMessage, ShouldTerminateSensorMessage
+        from frankapy.proto_utils import make_sensor_group_msg, sensor_proto2ros_msg
+        rospy = self.rospy
+        if len(traj) < 2:
+            return
+        # the buffer keeps the skill alive past T; the terminate message below ends it
+        self.fa.goto_joints([float(v) for v in traj[1]], duration=float(T), dynamic=True, buffer_time=float(T) + 10.0)
+        t0 = rospy.Time.now().to_time()
+        for i, q in enumerate(traj[2:], start=2):
+            msg = JointPositionSensorMessage(id=i, timestamp=rospy.Time.now().to_time() - t0,
+                                             joints=[float(v) for v in q])
+            self.pub.publish(make_sensor_group_msg(trajectory_generator_sensor_msg=sensor_proto2ros_msg(
+                msg, SensorDataMessageType.JOINT_POSITION)))
+            self.rate.sleep()
+        for _ in range(int(0.3 / STREAM_DT)):      # hold the last target briefly so the arm settles
+            self.rate.sleep()
+        term = ShouldTerminateSensorMessage(timestamp=rospy.Time.now().to_time() - t0, should_terminate=True)
+        self.pub.publish(make_sensor_group_msg(termination_handler_sensor_msg=sensor_proto2ros_msg(
+            term, SensorDataMessageType.SHOULD_TERMINATE)))
+        if hasattr(self.fa, "wait_for_skill"):
+            self.fa.wait_for_skill()
+
+
+def stream_steps(arm, steps, speed_scale, step=False, gripper=True, open_width=None, streamer=None):
+    """Smooth mode: like run_steps, but each straight line is ONE continuous streamed motion
+    (MotionPlanner.thin must be False so the paths are dense). streamer: FrankapyStreamer on the
+    real robot; the dry-run / sim arms have their own .stream()."""
+    send = streamer.stream if streamer is not None else arm.stream
+    for kind, *rest in steps:
+        if kind == "move":
+            path, speed = rest
+            err = np.max(np.abs(np.array(arm.get_joints()) - path[0]))
+            if err > START_TOL:
+                raise RuntimeError(f"robot is {err:.3f} rad from where the next move starts; stopping")
+            traj, T = time_trajectory(path, speed * speed_scale)
+            send(traj, T)
+        else:
+            action, label = rest
+            if step and input(f"   next: {label}  [Enter = go, q = quit] ").strip().lower() == "q":
+                raise KeyboardInterrupt
+            print(f"   {label}")
+            if gripper:
+                arm.close_gripper() if action == "close" else open_to(arm, open_width)
 
 
 def open_to(arm, open_width=None):
