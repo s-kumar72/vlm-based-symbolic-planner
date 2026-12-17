@@ -10,6 +10,7 @@ import sys
 import time
 from io import BytesIO
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageOps
 from pydantic import BaseModel
@@ -40,7 +41,7 @@ DEFAULTS = {
 REQUIRED = {"grid": ("rows", "cols", "cell_width_mm", "cell_height_mm", "axis_hint")}
 
 
-def load_config(path=DEFAULT_CONFIG, mode: str | None = None) -> dict:
+def load_config(path=DEFAULT_CONFIG, mode: Optional[str] = None) -> dict:
     """Read grid_config.toml, fill in defaults. `mode` overrides [task] mode."""
     with open(path, "rb") as f:
         cfg = tomllib.load(f)
@@ -84,28 +85,28 @@ class Placement(BaseModel):
 
 
 class GridReading(BaseModel):         
-    objects: list[Placement]
+    objects: List[Placement]
 
 
 class StackedPlacement(BaseModel):
     object: str
     row: int
     col: int
-    on: list[str]                        
+    on: List[str]                        
 
 
 class StackedGridReading(BaseModel):     
-    objects: list[StackedPlacement]
+    objects: List[StackedPlacement]
 
 
 class ShapePart(BaseModel):
     object: str
-    on: list[str]
+    on: List[str]
 
 
 class ShapeReading(BaseModel):          
-    objects: list[ShapePart]
-    base_order: list[str]               
+    objects: List[ShapePart]
+    base_order: List[str]               
 
 
 # VLM PROMPTS
@@ -118,7 +119,7 @@ def _objects_rule(cfg: dict) -> str:
     return f"Name each {kind} by its color, e.g. 'red {kind}'."
 
 
-def grid_prompt(cfg: dict, allow_stacks: bool) -> tuple[str, str]:
+def grid_prompt(cfg: dict, allow_stacks: bool) -> Tuple[str, str]:
     g, kind = cfg["grid"], cfg["objects"]["kind"]
     lines = [
         f"You read where {kind}s are on a grid from an overhead photo.",
@@ -139,7 +140,7 @@ def grid_prompt(cfg: dict, allow_stacks: bool) -> tuple[str, str]:
     return "\n".join(lines), "Read the grid in this photo."
 
 
-def shape_prompt(cfg: dict) -> tuple[str, str]:
+def shape_prompt(cfg: dict) -> Tuple[str, str]:
     kind = cfg["objects"]["kind"]
     lines = [
         f"You read the target shape of a stack of {kind}s from a photo.",
@@ -175,7 +176,7 @@ class GeminiVLM:
                 time.sleep(wait)
         self._last_call = time.monotonic()
 
-    def generate_json(self, system: str, images: list[bytes], text: str, schema) -> dict:
+    def generate_json(self, system: str, images: List[bytes], text: str, schema) -> dict:
         from google.genai import errors, types
         parts = [types.Part.from_bytes(data=b, mime_type="image/jpeg") for b in images]
         for retry in range(self.rate_limit_retries + 1):
@@ -221,7 +222,7 @@ class PerceptionError(RuntimeError):
 def ask_until_agree(vlm, cfg: dict, system: str, user: str, image: bytes,
                     schema, parse, label: str):
     votes, max_attempts = cfg["model"]["votes"], cfg["model"]["max_attempts"]
-    counts: dict[str, int] = {}
+    counts: Dict[str, int] = {}
     for attempt in range(1, max_attempts + 1):
         try:
             raw = vlm.generate_json(system, [image], user, schema)
